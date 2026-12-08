@@ -1,0 +1,137 @@
+services:
+  web:
+    build:
+      context: ../apps/web
+      dockerfile: Dockerfile
+    container_name: gtw_web
+    restart: always
+    ports:
+      - "3000:3000"
+    environment:
+      - NODE_ENV=production
+      - API_PROXY_TARGET=http://api:8080
+
+  api:
+    build:
+      context: ../services/api
+      dockerfile: Dockerfile
+    container_name: gtw_api
+    restart: always
+    ports:
+      - "8080:8080"
+    environment:
+      - PORT=8080
+      - DATABASE_URL=${DATABASE_URL}
+      - REDIS_URL=${REDIS_URL}
+      - BOT_TOKEN=${BOT_TOKEN}
+      - TELEGRAM_SECRET_TOKEN=${TELEGRAM_SECRET_TOKEN}
+      - INTERNAL_API_SECRET=${INTERNAL_API_SECRET}
+      - ADMIN_TELEGRAM_IDS=${ADMIN_TELEGRAM_IDS}
+      - BOT_SERVICE_URL=http://bot:8081
+    depends_on:
+      - postgres
+      - redis
+    healthcheck:
+      test: [ "CMD", "wget", "-q", "-O", "-", "http://localhost:8080/api/health" ]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
+  bot:
+    build:
+      context: ../services/bot
+      dockerfile: Dockerfile
+    container_name: gtw_bot
+    restart: always
+    ports:
+      - "8081:8081"
+    environment:
+      - PORT=8081
+      - DATABASE_URL=${DATABASE_URL}
+      - REDIS_URL=${REDIS_URL}
+      - BOT_TOKEN=${BOT_TOKEN}
+      - TELEGRAM_SECRET_TOKEN=${TELEGRAM_SECRET_TOKEN}
+      - INTERNAL_API_SECRET=${INTERNAL_API_SECRET}
+      - WEBAPP_URL=${WEBAPP_URL:-https://gtw.example.com}
+      - API_BASE_URL=http://api:8080
+    depends_on:
+      - postgres
+      - redis
+    healthcheck:
+      test: [ "CMD", "wget", "-q", "-O", "-", "http://localhost:8081/bot/health" ]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
+  postgres:
+    image: postgres:15-alpine
+    container_name: gtw_postgres
+    restart: always
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-globaltapwar}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U postgres" ]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: gtw_redis
+    restart: always
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: [ "CMD", "redis-cli", "ping" ]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  nginx:
+    image: nginx:alpine
+    container_name: gtw_nginx
+    restart: always
+    ports:
+      - "80:80"
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      web:
+        condition: service_started
+      api:
+        condition: service_healthy
+      bot:
+        condition: service_healthy
+
+  migrate:
+    build:
+      context: ../db
+      dockerfile: Dockerfile
+    container_name: gtw_migrate
+    environment:
+      # Pass DATABASE_URL for standard compliance
+      DATABASE_URL: ${DATABASE_URL}
+      # Pass broken-down vars for tern.conf
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: ${POSTGRES_DB:-globaltapwar}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: [ "tern", "status", "-c", "tern.conf" ] # Default command
+
+volumes:
+  postgres_data:
+  redis_data:
